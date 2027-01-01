@@ -1,5 +1,7 @@
 // --- GANTI DENGAN URL DEPLOY WEB APP APPS SCRIPT BARU ---
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyhE3UIdj73pbfJlORsSlwY6gbBnJXkcVWQ9uplK9BYAtEAIhFcb1W-bsd4SeDPfl31/exec";
+const SUBMIT_TIMEOUT_MS = 25000;
+const CHECK_TIMEOUT_MS = 15000;
 
 // Elemen DOM
 const elTanggal = document.getElementById("tanggalJurnal");
@@ -24,6 +26,11 @@ let activeTahunAjaran = "";
 let activeSemester = "";
 let currentTxId = null;
 let isSubmitting = false;
+let awaitingVerification = false;
+let isAlreadySubmitted = false;
+let pendingVerifyContext = null;
+let autoVerifyTimer = null;
+let activeFormToken = 0;
 
 // --- HELPER ---
 function getLocalTodayISO() {
@@ -57,15 +64,144 @@ function isUrlReady() {
     return SCRIPT_URL.startsWith("https://script.google.com/");
 }
 
+function getDraftStorageKey(tanggal, tingkat, idGuru) {
+    return `t2q_tx_${tanggal}_${tingkat}_${idGuru}`;
+}
+
+function getOrCreateDraftTxId(tanggal, tingkat, idGuru) {
+    const key = getDraftStorageKey(tanggal, tingkat, idGuru);
+    try {
+        const saved = localStorage.getItem(key);
+        if (saved) {
+            currentTxId = saved;
+            return saved;
+        }
+    } catch (_) {}
+
+    const newTx = "TX-" + Date.now() + "-" + Math.floor(Math.random() * 10000);
+    currentTxId = newTx;
+    try {
+        localStorage.setItem(key, newTx);
+    } catch (_) {}
+    return newTx;
+}
+
+function clearDraftTxId(tanggal, tingkat, idGuru) {
+    const key = getDraftStorageKey(tanggal, tingkat, idGuru);
+    try {
+        localStorage.removeItem(key);
+    } catch (_) {}
+    currentTxId = null;
+}
+
+function setFilterControlsDisabled(disabled) {
+    elTanggal.disabled = disabled;
+    elKelas.disabled = disabled;
+    btnLoad.disabled = disabled;
+    if (disabled) {
+        elPengampu.disabled = true;
+    } else if (elPengampu.value || elPengampu.options.length > 1) {
+        elPengampu.disabled = false;
+    }
+}
+
+function ensureVerifyPanel() {
+    let panel = document.getElementById("verify-panel");
+    if (!panel) {
+        panel = document.createElement("div");
+        panel.id = "verify-panel";
+        panel.style.cssText = [
+            "display:none",
+            "width:100%",
+            "box-sizing:border-box",
+            "margin:12px 0",
+            "padding:12px 14px",
+            "border-radius:10px",
+            "font-size:0.9rem",
+            "line-height:1.45",
+            "border:1px solid #f59e0b",
+            "background:#fffbeb",
+            "color:#78350f"
+        ].join(";");
+        actionBar.parentNode.insertBefore(panel, actionBar);
+    }
+    return panel;
+}
+
+function showVerifyPanel(htmlContent, tone = "warn") {
+    const panel = ensureVerifyPanel();
+    const styles = {
+        warn: { border: "#f59e0b", bg: "#fffbeb", color: "#78350f" },
+        error: { border: "#ef4444", bg: "#fef2f2", color: "#7f1d1d" },
+        success: { border: "#22c55e", bg: "#f0fdf4", color: "#14532d" },
+        info: { border: "#3b82f6", bg: "#eff6ff", color: "#1e3a8a" }
+    };
+    const st = styles[tone] || styles.warn;
+    panel.style.borderColor = st.border;
+    panel.style.background = st.bg;
+    panel.style.color = st.color;
+    panel.innerHTML = htmlContent;
+    panel.style.display = "block";
+    panel.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function hideVerifyPanel() {
+    const panel = document.getElementById("verify-panel");
+    if (panel) panel.style.display = "none";
+}
+
+function cancelAutoVerify() {
+    if (autoVerifyTimer) {
+        clearTimeout(autoVerifyTimer);
+        autoVerifyTimer = null;
+    }
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = SUBMIT_TIMEOUT_MS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        const rawText = await res.text();
+        let data;
+        try {
+            data = JSON.parse(rawText);
+        } catch (_) {
+            const err = new Error("Respons server tidak lengkap atau terpotong.");
+            err.isUncertain = true;
+            throw err;
+        }
+        return { ok: res.ok, data };
+    } catch (err) {
+        if (err && err.name === "AbortError") {
+            const timeoutErr = new Error("Waktu tunggu habis sebelum konfirmasi server diterima.");
+            timeoutErr.isUncertain = true;
+            throw timeoutErr;
+        }
+        if (err && err.isUncertain) throw err;
+        const netErr = new Error(err && err.message ? err.message : "Koneksi jaringan terputus.");
+        netErr.isUncertain = true;
+        throw netErr;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 function resetSubmitButton() {
     btnSubmit.innerHTML = `KIRIM DATA (<span id="count-siswa">${studentsData.length}</span>) SISWA <i class="fa-solid fa-paper-plane"></i>`;
     btnSubmit.style.backgroundColor = "";
     btnSubmit.style.color = "";
     btnSubmit.disabled = false;
     isSubmitting = false;
+    awaitingVerification = false;
+    isAlreadySubmitted = false;
 }
 
 function resetListState(messageHtml = null) {
+    activeFormToken++;
+    cancelAutoVerify();
+    pendingVerifyContext = null;
+    hideVerifyPanel();
     studentsData = [];
     activeTingkat = "";
     activeIdGuru = "";
@@ -85,6 +221,14 @@ function resetListState(messageHtml = null) {
 
 // --- INISIALISASI ---
 elTanggal.value = getLocalTodayISO();
+elTanggal.addEventListener("change", () => {
+    if (studentsData.length > 0 && (awaitingVerification || isAlreadySubmitted)) {
+        cancelAutoVerify();
+        pendingVerifyContext = null;
+        hideVerifyPanel();
+        resetSubmitButton();
+    }
+});
 loadTingkatList();
 
 // 1. AMBIL DAFTAR TINGKAT & PERIODE DARI MASTER DB
@@ -107,7 +251,7 @@ function loadTingkatList() {
             }
             if (data.tingkatList.length === 0) {
                 elKelas.innerHTML = '<option value="" disabled selected>-- Data T2Q kosong --</option>';
-                showBanner("Belum ada pemetaan siswa di Master_Halaqoh_T2Q.", "info");
+                showBanner("Belum ada pemetaan siswa di Halaqoh_T2Q.", "info");
                 return;
             }
 
@@ -213,7 +357,7 @@ btnLoad.addEventListener("click", () => {
             const warnings = list.filter(s => s.warning);
             if (warnings.length > 0) {
                 showBanner(
-                    `Perhatian: ${warnings.length} siswa belum terhubung ke kolom id_siswa di Master_Siswa. Mohon rapikan file Master agar nama tampil normal.`,
+                    `Perhatian: ${warnings.length} siswa belum terhubung ke kolom id_siswa di sheet Siswa. Mohon rapikan file Master agar nama tampil normal.`,
                     "info"
                 );
             }
@@ -450,11 +594,87 @@ searchSiswa.addEventListener("input", () => {
     });
 });
 
-// 8. KIRIM DATA
+// 8. VERIFIKASI STATUS KE SERVER (JUJUR & ANTI-DUPLIKAT)
+async function checkSubmissionOnServer(ctx, token, isAuto = false) {
+    if (!ctx || token !== activeFormToken) return;
+
+    const verifyBtnHtml = `
+        <button type="button" id="btnVerifyServer" style="margin-top:8px; padding:8px 12px; border:none; border-radius:8px; background:#0f172a; color:#fff; font-weight:600; cursor:pointer;">
+            <i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server
+        </button>`;
+
+    if (!isAuto) {
+        showVerifyPanel(`<strong><i class="fa-solid fa-spinner fa-spin"></i> Sedang mengecek data di server...</strong>`, "info");
+    }
+
+    const url =
+        `${SCRIPT_URL}?action=checkSubmission` +
+        `&txId=${encodeURIComponent(ctx.txId)}` +
+        `&tanggal=${encodeURIComponent(ctx.tanggal)}` +
+        `&tingkat=${encodeURIComponent(ctx.tingkat)}` +
+        `&idGuru=${encodeURIComponent(ctx.idGuru)}`;
+
+    try {
+        const { data } = await fetchJsonWithTimeout(url, { method: "GET" }, CHECK_TIMEOUT_MS);
+        if (token !== activeFormToken) return;
+
+        if (data && data.status === "found") {
+            clearDraftTxId(ctx.tanggal, ctx.tingkat, ctx.idGuru);
+            pendingVerifyContext = null;
+            awaitingVerification = false;
+            isAlreadySubmitted = true;
+
+            btnSubmit.innerHTML = '<i class="fa-solid fa-check-circle"></i> DATA SUDAH TERSIMPAN!';
+            btnSubmit.style.backgroundColor = "var(--success)";
+            btnSubmit.style.color = "#fff";
+            btnSubmit.disabled = true;
+
+            showVerifyPanel(
+                `<strong>✅ Terkonfirmasi tersimpan di server!</strong><br>${escapeHtml(data.message || "Data tidak dikirim ganda.")}`,
+                "success"
+            );
+        } else if (data && data.status === "not_found") {
+            awaitingVerification = false;
+            isAlreadySubmitted = false;
+            pendingVerifyContext = null;
+
+            btnSubmit.innerHTML = '<i class="fa-solid fa-rotate-right"></i> KIRIM ULANG (AMAN)';
+            btnSubmit.style.backgroundColor = "var(--warning)";
+            btnSubmit.style.color = "#000";
+            btnSubmit.disabled = false;
+
+            showVerifyPanel(
+                `<strong>ℹ️ Belum tercatat di server.</strong><br>${escapeHtml(data.message || "Aman untuk dikirim ulang.")}`,
+                "info"
+            );
+        } else {
+            throw new Error("Format respons cek status tidak dikenal.");
+        }
+    } catch (err) {
+        if (token !== activeFormToken) return;
+        console.warn("Cek status gagal:", err);
+        btnSubmit.innerHTML = '<i class="fa-solid fa-lock"></i> MENUNGGU CEK STATUS';
+        btnSubmit.style.backgroundColor = "#64748b";
+        btnSubmit.style.color = "#fff";
+        btnSubmit.disabled = true;
+
+        showVerifyPanel(
+            `<strong>⚠️ Status belum bisa dipastikan.</strong><br>` +
+            `Koneksi masih bermasalah (${escapeHtml(err.message)}). Data Anda <strong>mungkin sudah masuk</strong>. ` +
+            `Jangan kirim ulang dulu; cek status lagi saat sinyal stabil.${verifyBtnHtml}`,
+            "warn"
+        );
+        document.getElementById("btnVerifyServer")?.addEventListener("click", () => {
+            checkSubmissionOnServer(ctx, token, false);
+        });
+    }
+}
+
+// 9. KIRIM DATA
 btnSubmit.addEventListener("click", submitData);
 
-function submitData() {
-    if (isSubmitting) return;
+async function submitData() {
+    if (isSubmitting || awaitingVerification || isAlreadySubmitted) return;
     if (!activeTingkat || !activeIdGuru || studentsData.length === 0) {
         alert("Silakan tampilkan daftar siswa terlebih dahulu.");
         return;
@@ -533,54 +753,118 @@ function submitData() {
 
     if (!confirm(confirmText)) return;
 
+    const reqTanggal = tanggal;
+    const reqTingkat = activeTingkat;
+    const reqIdGuru = activeIdGuru;
+    const reqTxId = getOrCreateDraftTxId(reqTanggal, reqTingkat, reqIdGuru);
+    const reqToken = activeFormToken;
+
+    cancelAutoVerify();
+    hideVerifyPanel();
     isSubmitting = true;
+    setFilterControlsDisabled(true);
     btnSubmit.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> PROSES MENGIRIM...';
     btnSubmit.style.backgroundColor = "var(--warning)";
     btnSubmit.style.color = "#000";
     btnSubmit.disabled = true;
 
-    if (!currentTxId) {
-        currentTxId = "TX-" + Date.now() + "-" + Math.floor(Math.random() * 10000);
-    }
-
     const payload = {
-        txId: currentTxId,
-        tanggalJurnal: tanggal,
-        tingkat: activeTingkat,
-        idGuru: activeIdGuru,
+        txId: reqTxId,
+        tanggalJurnal: reqTanggal,
+        tingkat: reqTingkat,
+        idGuru: reqIdGuru,
         pengampuSnapshot: activeNamaGuru,
         tahunAjaran: activeTahunAjaran,
         semester: activeSemester,
         items: items
     };
 
-    fetch(`${SCRIPT_URL}?txId=${encodeURIComponent(currentTxId)}`, {
-        method: "POST",
-        body: JSON.stringify(payload)
-    })
-        .then(res => res.json())
-        .then(res => {
-            if (res.status === "success") {
-                btnSubmit.innerHTML = '<i class="fa-solid fa-check-circle"></i> DATA BERHASIL TERKIRIM!';
-                btnSubmit.style.backgroundColor = "var(--success)";
-                btnSubmit.style.color = "#fff";
-                currentTxId = null;
-                alert("✅ SUKSES! " + (res.message || "Data berhasil masuk ke sistem."));
-                setTimeout(() => window.location.reload(), 1200);
-            } else {
-                throw new Error(res.message || "Gagal menyimpan data.");
-            }
-        })
-        .catch(err => {
-            console.error(err);
-            alert(
-                `⚠️ PENGIRIMAN BELUM BERHASIL!\n\n${err.message || "Koneksi tidak stabil atau lambat."}\n\n` +
-                `Silakan cek koneksi lalu tekan COBA KIRIM ULANG. Sistem otomatis mencegah data ganda.`
-            );
-            btnSubmit.innerHTML = '<i class="fa-solid fa-rotate-right"></i> COBA KIRIM ULANG';
-            btnSubmit.style.backgroundColor = "var(--danger)";
+    try {
+        const { data } = await fetchJsonWithTimeout(
+            `${SCRIPT_URL}?txId=${encodeURIComponent(reqTxId)}`,
+            { method: "POST", body: JSON.stringify(payload) },
+            SUBMIT_TIMEOUT_MS
+        );
+
+        if (reqToken !== activeFormToken) return;
+        isSubmitting = false;
+        setFilterControlsDisabled(false);
+
+        if (data && data.status === "success") {
+            clearDraftTxId(reqTanggal, reqTingkat, reqIdGuru);
+            isAlreadySubmitted = true;
+            btnSubmit.innerHTML = '<i class="fa-solid fa-check-circle"></i> DATA BERHASIL TERKIRIM!';
+            btnSubmit.style.backgroundColor = "var(--success)";
             btnSubmit.style.color = "#fff";
-            btnSubmit.disabled = false;
-            isSubmitting = false;
+            btnSubmit.disabled = true;
+
+            const msg = data.duplicate
+                ? `ℹ️ ${data.message || "Data ini sudah tersimpan sebelumnya (tidak dikirim ganda)."}`
+                : `✅ SUKSES! ${data.message || "Data berhasil masuk ke sistem."}`;
+            alert(msg);
+            setTimeout(() => window.location.reload(), 1200);
+            return;
+        }
+
+        if (data && data.code === "ALREADY_SUBMITTED") {
+            clearDraftTxId(reqTanggal, reqTingkat, reqIdGuru);
+            isAlreadySubmitted = true;
+            btnSubmit.innerHTML = '<i class="fa-solid fa-circle-check"></i> SUDAH TERSIMPAN';
+            btnSubmit.style.backgroundColor = "#0284c7";
+            btnSubmit.style.color = "#fff";
+            btnSubmit.disabled = true;
+
+            showVerifyPanel(
+                `<strong>ℹ️ Jurnal sudah pernah masuk (tidak dikirim ganda).</strong><br>${escapeHtml(data.message)}`,
+                "warn"
+            );
+            return;
+        }
+
+        // Server secara eksplisit menolak (data PASTI belum tersimpan)
+        btnSubmit.innerHTML = '<i class="fa-solid fa-rotate-right"></i> KIRIM ULANG';
+        btnSubmit.style.backgroundColor = "var(--danger)";
+        btnSubmit.style.color = "#fff";
+        btnSubmit.disabled = false;
+
+        showVerifyPanel(
+            `<strong>❌ Data belum tersimpan.</strong><br>${escapeHtml((data && data.message) || "Server menolak kiriman data.")}`,
+            "error"
+        );
+    } catch (err) {
+        if (reqToken !== activeFormToken) return;
+        console.error(err);
+        isSubmitting = false;
+        awaitingVerification = true;
+        setFilterControlsDisabled(false);
+
+        pendingVerifyContext = {
+            txId: reqTxId,
+            tanggal: reqTanggal,
+            tingkat: reqTingkat,
+            idGuru: reqIdGuru
+        };
+
+        btnSubmit.innerHTML = '<i class="fa-solid fa-lock"></i> MENUNGGU CEK STATUS...';
+        btnSubmit.style.backgroundColor = "#64748b";
+        btnSubmit.style.color = "#fff";
+        btnSubmit.disabled = true;
+
+        showVerifyPanel(
+            `<strong>⚠️ Koneksi terputus sebelum konfirmasi server diterima.</strong><br>` +
+            `Data Anda <strong>mungkin sudah tersimpan</strong> di spreadsheet. Sistem sedang mengecek status otomatis...<br>` +
+            `<button type="button" id="btnVerifyServer" style="margin-top:8px; padding:8px 12px; border:none; border-radius:8px; background:#0f172a; color:#fff; font-weight:600; cursor:pointer;">` +
+            `<i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server</button>`,
+            "warn"
+        );
+        document.getElementById("btnVerifyServer")?.addEventListener("click", () => {
+            cancelAutoVerify();
+            checkSubmissionOnServer(pendingVerifyContext, reqToken, false);
         });
+
+        autoVerifyTimer = setTimeout(() => {
+            autoVerifyTimer = null;
+            checkSubmissionOnServer(pendingVerifyContext, reqToken, true);
+        }, 2000);
+    }
 }
