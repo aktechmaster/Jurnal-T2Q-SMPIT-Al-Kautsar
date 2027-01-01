@@ -41,6 +41,17 @@ function getLocalTodayISO() {
     return `${y}-${m}-${d}`;
 }
 
+function formatDateIndo(isoStr) {
+    const m = String(isoStr || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(isoStr || "-");
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const days = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+    const dayName = days[new Date(y, mo - 1, d).getDay()];
+    return `${dayName}, ${m[3]}/${m[2]}/${m[1]}`;
+}
+
 function escapeHtml(str) {
     return String(str ?? "")
         .replace(/&/g, "&amp;")
@@ -105,49 +116,416 @@ function setFilterControlsDisabled(disabled) {
     }
 }
 
+// --- STYLE & KOMPONEN UI KUSTOM (PANEL VERIFIKASI + MODAL) ---
+function ensureCustomUiStyles() {
+    if (document.getElementById("t2q-custom-ui-styles")) return;
+    const style = document.createElement("style");
+    style.id = "t2q-custom-ui-styles";
+    style.textContent = `
+        .t2q-verify-panel {
+            display: none;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+            margin: 12px 0;
+            padding: 12px 14px;
+            border-radius: 12px;
+            border: 1px solid #f59e0b;
+            background: #fffbeb;
+            color: #78350f;
+            font-size: 0.86rem;
+            line-height: 1.48;
+            word-wrap: break-word;
+            overflow-wrap: anywhere;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        }
+        .t2q-verify-panel.warn { border-color: #f59e0b; background: #fffbeb; color: #78350f; }
+        .t2q-verify-panel.error { border-color: #ef4444; background: #fef2f2; color: #7f1d1d; }
+        .t2q-verify-panel.success { border-color: #22c55e; background: #f0fdf4; color: #14532d; }
+        .t2q-verify-panel.info { border-color: #3b82f6; background: #eff6ff; color: #1e3a8a; }
+
+        .t2q-verify-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 9px;
+            padding: 8px 13px;
+            border: none;
+            border-radius: 8px;
+            background: #0f172a;
+            color: #fff;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+        .t2q-verify-btn:hover { background: #1e293b; }
+
+        .t2q-modal-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            box-sizing: border-box;
+            background: rgba(15, 23, 42, 0.52);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            opacity: 0;
+            transition: opacity 0.18s ease;
+        }
+        .t2q-modal-backdrop.is-open { opacity: 1; }
+
+        .t2q-modal-card {
+            width: 100%;
+            max-width: 390px;
+            background: #ffffff;
+            border-radius: 18px;
+            box-shadow: 0 22px 50px rgba(15, 23, 42, 0.28);
+            overflow: hidden;
+            font-family: inherit;
+            color: #0f172a;
+            transform: translateY(14px) scale(0.96);
+            transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .t2q-modal-backdrop.is-open .t2q-modal-card {
+            transform: translateY(0) scale(1);
+        }
+
+        .t2q-modal-body {
+            padding: 20px 20px 14px;
+        }
+        .t2q-modal-head {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .t2q-modal-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: 13px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.2rem;
+        }
+        .t2q-modal-icon.primary { background: #e0f2fe; color: #0284c7; }
+        .t2q-modal-icon.success { background: #dcfce7; color: #16a34a; }
+        .t2q-modal-icon.warn { background: #fef3c7; color: #d97706; }
+        .t2q-modal-icon.error { background: #fee2e2; color: #dc2626; }
+        .t2q-modal-icon.info { background: #dbeafe; color: #2563eb; }
+
+        .t2q-modal-title {
+            margin: 0;
+            font-size: 1.04rem;
+            font-weight: 700;
+            line-height: 1.25;
+            color: #0f172a;
+        }
+        .t2q-modal-subtitle {
+            margin: 3px 0 0;
+            font-size: 0.81rem;
+            color: #64748b;
+            line-height: 1.35;
+        }
+        .t2q-modal-message {
+            margin: 0;
+            font-size: 0.89rem;
+            line-height: 1.5;
+            color: #334155;
+        }
+
+        .t2q-detail-box {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 11px 13px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .t2q-detail-row {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 0.84rem;
+        }
+        .t2q-detail-label {
+            color: #64748b;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .t2q-detail-value {
+            color: #0f172a;
+            font-weight: 600;
+            text-align: right;
+            line-height: 1.3;
+        }
+
+        .t2q-stat-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 7px;
+            margin-top: 12px;
+        }
+        .t2q-stat-box {
+            border-radius: 11px;
+            padding: 9px 4px;
+            text-align: center;
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+        }
+        .t2q-stat-box.hadir { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+        .t2q-stat-box.setor { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+        .t2q-stat-box.absen { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+        .t2q-stat-num {
+            display: block;
+            font-size: 1.15rem;
+            font-weight: 800;
+            line-height: 1.1;
+        }
+        .t2q-stat-lbl {
+            display: block;
+            margin-top: 3px;
+            font-size: 0.67rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            text-transform: uppercase;
+            opacity: 0.88;
+        }
+
+        .t2q-modal-actions {
+            display: flex;
+            gap: 10px;
+            padding: 12px 20px 18px;
+        }
+        .t2q-modal-btn {
+            border: none;
+            border-radius: 11px;
+            padding: 11px 14px;
+            font-size: 0.88rem;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            transition: transform 0.1s ease, filter 0.15s ease, background 0.15s ease;
+        }
+        .t2q-modal-btn:active { transform: scale(0.98); }
+        .t2q-modal-btn:focus-visible {
+            outline: 2px solid #38bdf8;
+            outline-offset: 2px;
+        }
+        .t2q-modal-btn.cancel {
+            flex: 1;
+            background: #f1f5f9;
+            color: #334155;
+            border: 1px solid #e2e8f0;
+        }
+        .t2q-modal-btn.cancel:hover { background: #e2e8f0; }
+        .t2q-modal-btn.confirm {
+            flex: 1.35;
+            color: #ffffff;
+            background: linear-gradient(135deg, #2563eb 0%, #0284c7 100%);
+            box-shadow: 0 6px 16px rgba(2, 132, 199, 0.28);
+        }
+        .t2q-modal-btn.confirm.success {
+            background: linear-gradient(135deg, #16a34a 0%, #059669 100%);
+            box-shadow: 0 6px 16px rgba(22, 163, 74, 0.26);
+        }
+        .t2q-modal-btn.confirm.warn {
+            background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
+            box-shadow: 0 6px 16px rgba(217, 119, 6, 0.26);
+        }
+        .t2q-modal-btn.confirm.error {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+            box-shadow: 0 6px 16px rgba(220, 38, 38, 0.26);
+        }
+        .t2q-modal-btn.confirm:hover { filter: brightness(1.06); }
+
+        @media (max-width: 360px) {
+            .t2q-modal-body { padding: 16px 15px 12px; }
+            .t2q-modal-actions { padding: 10px 15px 16px; }
+            .t2q-stat-grid { gap: 5px; }
+            .t2q-stat-lbl { font-size: 0.62rem; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
 function ensureVerifyPanel() {
+    ensureCustomUiStyles();
     let panel = document.getElementById("verify-panel");
     if (!panel) {
         panel = document.createElement("div");
         panel.id = "verify-panel";
-        panel.style.cssText = [
-            "display:none",
-            "width:100%",
-            "box-sizing:border-box",
-            "margin:12px 0",
-            "padding:12px 14px",
-            "border-radius:10px",
-            "font-size:0.9rem",
-            "line-height:1.45",
-            "border:1px solid #f59e0b",
-            "background:#fffbeb",
-            "color:#78350f"
-        ].join(";");
-        actionBar.parentNode.insertBefore(panel, actionBar);
+        panel.className = "t2q-verify-panel";
+
+        // Pastikan masuk ke dalam kartu utama (sejajar dengan statusBanner / search / kartu siswa)
+        if (statusBanner && statusBanner.parentNode) {
+            statusBanner.parentNode.insertBefore(panel, statusBanner.nextSibling);
+        } else if (areaList && areaList.parentNode) {
+            areaList.parentNode.insertBefore(panel, areaList);
+        } else {
+            document.body.appendChild(panel);
+        }
     }
     return panel;
 }
 
-function showVerifyPanel(htmlContent, tone = "warn") {
+function showVerifyPanel(htmlContent, tone = "warn", shouldScroll = true) {
     const panel = ensureVerifyPanel();
-    const styles = {
-        warn: { border: "#f59e0b", bg: "#fffbeb", color: "#78350f" },
-        error: { border: "#ef4444", bg: "#fef2f2", color: "#7f1d1d" },
-        success: { border: "#22c55e", bg: "#f0fdf4", color: "#14532d" },
-        info: { border: "#3b82f6", bg: "#eff6ff", color: "#1e3a8a" }
-    };
-    const st = styles[tone] || styles.warn;
-    panel.style.borderColor = st.border;
-    panel.style.background = st.bg;
-    panel.style.color = st.color;
+    panel.className = `t2q-verify-panel ${tone}`;
     panel.innerHTML = htmlContent;
     panel.style.display = "block";
-    panel.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (shouldScroll) {
+        panel.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
 }
 
 function hideVerifyPanel() {
     const panel = document.getElementById("verify-panel");
     if (panel) panel.style.display = "none";
+}
+
+function openCustomModal({ bodyHtml, actionsHtml, closeValue = false }) {
+    ensureCustomUiStyles();
+    document.getElementById("t2q-active-modal")?.remove();
+
+    return new Promise((resolve) => {
+        const prevOverflow = document.body.style.overflow;
+        const backdrop = document.createElement("div");
+        backdrop.id = "t2q-active-modal";
+        backdrop.className = "t2q-modal-backdrop";
+        backdrop.setAttribute("role", "dialog");
+        backdrop.setAttribute("aria-modal", "true");
+        backdrop.innerHTML = `
+            <div class="t2q-modal-card">
+                <div class="t2q-modal-body">${bodyHtml}</div>
+                <div class="t2q-modal-actions">${actionsHtml}</div>
+            </div>`;
+
+        let closed = false;
+        const close = (result) => {
+            if (closed) return;
+            closed = true;
+            document.removeEventListener("keydown", onKeyDown);
+            backdrop.classList.remove("is-open");
+            document.body.style.overflow = prevOverflow;
+            setTimeout(() => backdrop.remove(), 180);
+            resolve(result);
+        };
+
+        const onKeyDown = (e) => {
+            if (e.key === "Escape") close(closeValue);
+        };
+
+        backdrop.addEventListener("click", (e) => {
+            if (e.target === backdrop) close(closeValue);
+        });
+        backdrop.querySelectorAll("[data-modal-result]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                close(btn.dataset.modalResult === "true");
+            });
+        });
+
+        document.body.appendChild(backdrop);
+        document.body.style.overflow = "hidden";
+        document.addEventListener("keydown", onKeyDown);
+        requestAnimationFrame(() => {
+            backdrop.classList.add("is-open");
+            backdrop.querySelector("[data-modal-focus]")?.focus();
+        });
+    });
+}
+
+function showConfirmModal({ tanggal, tingkat, pengampu, total, hadir, setor, absen }) {
+    const bodyHtml = `
+        <div class="t2q-modal-head">
+            <div class="t2q-modal-icon primary">
+                <i class="fa-solid fa-paper-plane"></i>
+            </div>
+            <div>
+                <h3 class="t2q-modal-title">Konfirmasi Kirim Jurnal</h3>
+                <p class="t2q-modal-subtitle">Pastikan ringkasan di bawah sudah sesuai.</p>
+            </div>
+        </div>
+        <div class="t2q-detail-box">
+            <div class="t2q-detail-row">
+                <span class="t2q-detail-label"><i class="fa-regular fa-calendar"></i> Tanggal</span>
+                <span class="t2q-detail-value">${escapeHtml(tanggal)}</span>
+            </div>
+            <div class="t2q-detail-row">
+                <span class="t2q-detail-label"><i class="fa-solid fa-layer-group"></i> Tingkat</span>
+                <span class="t2q-detail-value">${escapeHtml(tingkat)}</span>
+            </div>
+            <div class="t2q-detail-row">
+                <span class="t2q-detail-label"><i class="fa-solid fa-chalkboard-user"></i> Pengampu</span>
+                <span class="t2q-detail-value">${escapeHtml(pengampu)}</span>
+            </div>
+        </div>
+        <div class="t2q-stat-grid">
+            <div class="t2q-stat-box">
+                <span class="t2q-stat-num">${total}</span>
+                <span class="t2q-stat-lbl">Total</span>
+            </div>
+            <div class="t2q-stat-box hadir">
+                <span class="t2q-stat-num">${hadir}</span>
+                <span class="t2q-stat-lbl">Hadir</span>
+            </div>
+            <div class="t2q-stat-box setor">
+                <span class="t2q-stat-num">${setor}</span>
+                <span class="t2q-stat-lbl">Setor</span>
+            </div>
+            <div class="t2q-stat-box absen">
+                <span class="t2q-stat-num">${absen}</span>
+                <span class="t2q-stat-lbl">Absen</span>
+            </div>
+        </div>`;
+
+    const actionsHtml = `
+        <button type="button" class="t2q-modal-btn cancel" data-modal-result="false">Batal</button>
+        <button type="button" class="t2q-modal-btn confirm" data-modal-result="true" data-modal-focus>
+            <i class="fa-solid fa-check"></i> Ya, Kirim
+        </button>`;
+
+    return openCustomModal({ bodyHtml, actionsHtml, closeValue: false });
+}
+
+function showInfoModal({ type = "info", title, message, buttonText = "Mengerti" }) {
+    const iconMap = {
+        success: "fa-circle-check",
+        warn: "fa-triangle-exclamation",
+        error: "fa-circle-xmark",
+        info: "fa-circle-info"
+    };
+    const btnTone = type === "success" || type === "warn" || type === "error" ? type : "";
+    const bodyHtml = `
+        <div class="t2q-modal-head" style="margin-bottom: 10px;">
+            <div class="t2q-modal-icon ${type}">
+                <i class="fa-solid ${iconMap[type] || iconMap.info}"></i>
+            </div>
+            <div>
+                <h3 class="t2q-modal-title">${escapeHtml(title)}</h3>
+            </div>
+        </div>
+        <p class="t2q-modal-message">${escapeHtml(message)}</p>`;
+
+    const actionsHtml = `
+        <button type="button" class="t2q-modal-btn confirm ${btnTone}" style="flex: 1;" data-modal-result="true" data-modal-focus>
+            ${escapeHtml(buttonText)}
+        </button>`;
+
+    return openCustomModal({ bodyHtml, actionsHtml, closeValue: true });
 }
 
 function cancelAutoVerify() {
@@ -599,12 +977,14 @@ async function checkSubmissionOnServer(ctx, token, isAuto = false) {
     if (!ctx || token !== activeFormToken) return;
 
     const verifyBtnHtml = `
-        <button type="button" id="btnVerifyServer" style="margin-top:8px; padding:8px 12px; border:none; border-radius:8px; background:#0f172a; color:#fff; font-weight:600; cursor:pointer;">
-            <i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server
-        </button>`;
+        <div>
+            <button type="button" id="btnVerifyServer" class="t2q-verify-btn">
+                <i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server
+            </button>
+        </div>`;
 
     if (!isAuto) {
-        showVerifyPanel(`<strong><i class="fa-solid fa-spinner fa-spin"></i> Sedang mengecek data di server...</strong>`, "info");
+        showVerifyPanel(`<strong><i class="fa-solid fa-spinner fa-spin"></i> Sedang mengecek data di server...</strong>`, "info", false);
     }
 
     const url =
@@ -630,8 +1010,9 @@ async function checkSubmissionOnServer(ctx, token, isAuto = false) {
             btnSubmit.disabled = true;
 
             showVerifyPanel(
-                `<strong>✅ Terkonfirmasi tersimpan di server!</strong><br>${escapeHtml(data.message || "Data tidak dikirim ganda.")}`,
-                "success"
+                `<strong><i class="fa-solid fa-circle-check"></i> Terkonfirmasi tersimpan di server!</strong><br>${escapeHtml(data.message || "Data tidak dikirim ganda.")}`,
+                "success",
+                true
             );
         } else if (data && data.status === "not_found") {
             awaitingVerification = false;
@@ -644,8 +1025,9 @@ async function checkSubmissionOnServer(ctx, token, isAuto = false) {
             btnSubmit.disabled = false;
 
             showVerifyPanel(
-                `<strong>ℹ️ Belum tercatat di server.</strong><br>${escapeHtml(data.message || "Aman untuk dikirim ulang.")}`,
-                "info"
+                `<strong><i class="fa-solid fa-circle-info"></i> Belum tercatat di server.</strong><br>${escapeHtml(data.message || "Aman untuk dikirim ulang.")}`,
+                "info",
+                true
             );
         } else {
             throw new Error("Format respons cek status tidak dikenal.");
@@ -659,10 +1041,11 @@ async function checkSubmissionOnServer(ctx, token, isAuto = false) {
         btnSubmit.disabled = true;
 
         showVerifyPanel(
-            `<strong>⚠️ Status belum bisa dipastikan.</strong><br>` +
+            `<strong><i class="fa-solid fa-triangle-exclamation"></i> Status belum bisa dipastikan.</strong><br>` +
             `Koneksi masih bermasalah (${escapeHtml(err.message)}). Data Anda <strong>mungkin sudah masuk</strong>. ` +
             `Jangan kirim ulang dulu; cek status lagi saat sinyal stabil.${verifyBtnHtml}`,
-            "warn"
+            "warn",
+            true
         );
         document.getElementById("btnVerifyServer")?.addEventListener("click", () => {
             checkSubmissionOnServer(ctx, token, false);
@@ -676,13 +1059,21 @@ btnSubmit.addEventListener("click", submitData);
 async function submitData() {
     if (isSubmitting || awaitingVerification || isAlreadySubmitted) return;
     if (!activeTingkat || !activeIdGuru || studentsData.length === 0) {
-        alert("Silakan tampilkan daftar siswa terlebih dahulu.");
+        await showInfoModal({
+            type: "warn",
+            title: "Daftar Siswa Kosong",
+            message: "Silakan pilih tingkat dan pengampu, lalu tampilkan daftar siswa terlebih dahulu."
+        });
         return;
     }
 
     const tanggal = elTanggal.value;
     if (!tanggal) {
-        alert("Mohon pilih Tanggal Jurnal terlebih dahulu.");
+        await showInfoModal({
+            type: "warn",
+            title: "Tanggal Belum Dipilih",
+            message: "Mohon pilih Tanggal Jurnal terlebih dahulu sebelum mengirim."
+        });
         elTanggal.focus();
         return;
     }
@@ -715,7 +1106,7 @@ async function submitData() {
                     if (!firstErrorInput) {
                         firstErrorInput = inputEl;
                         firstErrorCard = document.getElementById(`card-${i}`);
-                        firstErrorMsg = `Mohon isi Batas Tahfidz untuk ${s.namaSiswa} (${s.idSiswa})`;
+                        firstErrorMsg = `Mohon isi Batas Tahfidz untuk ${s.namaSiswa} (${s.idSiswa}).`;
                     }
                 }
             }
@@ -739,19 +1130,26 @@ async function submitData() {
             searchSiswa.dispatchEvent(new Event("input"));
             firstErrorCard.scrollIntoView({ behavior: "smooth", block: "center" });
         }
-        setTimeout(() => firstErrorInput?.focus(), 250);
-        alert("⚠️ " + firstErrorMsg);
+        await showInfoModal({
+            type: "warn",
+            title: "Isian Belum Lengkap",
+            message: firstErrorMsg,
+            buttonText: "Lengkapi Sekarang"
+        });
+        setTimeout(() => firstErrorInput?.focus(), 120);
         return;
     }
 
-    const confirmText =
-        `Yakin kirim jurnal T2Q?\n\n` +
-        `Tanggal: ${tanggal}\n` +
-        `Tingkat: Kelas ${activeTingkat}\n` +
-        `Pengampu: ${activeNamaGuru}\n` +
-        `Total: ${items.length} siswa (Hadir: ${totalHadir}, Setor: ${totalSetor}, Tidak Hadir: ${totalAbsen})`;
-
-    if (!confirm(confirmText)) return;
+    const confirmed = await showConfirmModal({
+        tanggal: formatDateIndo(tanggal),
+        tingkat: `Kelas ${activeTingkat}`,
+        pengampu: activeNamaGuru,
+        total: items.length,
+        hadir: totalHadir,
+        setor: totalSetor,
+        absen: totalAbsen
+    });
+    if (!confirmed) return;
 
     const reqTanggal = tanggal;
     const reqTingkat = activeTingkat;
@@ -798,11 +1196,13 @@ async function submitData() {
             btnSubmit.style.color = "#fff";
             btnSubmit.disabled = true;
 
-            const msg = data.duplicate
-                ? `ℹ️ ${data.message || "Data ini sudah tersimpan sebelumnya (tidak dikirim ganda)."}`
-                : `✅ SUKSES! ${data.message || "Data berhasil masuk ke sistem."}`;
-            alert(msg);
-            setTimeout(() => window.location.reload(), 1200);
+            await showInfoModal({
+                type: data.duplicate ? "info" : "success",
+                title: data.duplicate ? "Sudah Tersimpan Sebelumnya" : "Jurnal Berhasil Terkirim",
+                message: data.message || "Data berhasil masuk ke sistem.",
+                buttonText: "Selesai"
+            });
+            window.location.reload();
             return;
         }
 
@@ -815,9 +1215,16 @@ async function submitData() {
             btnSubmit.disabled = true;
 
             showVerifyPanel(
-                `<strong>ℹ️ Jurnal sudah pernah masuk (tidak dikirim ganda).</strong><br>${escapeHtml(data.message)}`,
-                "warn"
+                `<strong><i class="fa-solid fa-circle-info"></i> Jurnal sudah pernah masuk (tidak dikirim ganda).</strong><br>${escapeHtml(data.message)}`,
+                "warn",
+                true
             );
+            await showInfoModal({
+                type: "info",
+                title: "Jurnal Sudah Tersimpan",
+                message: data.message || "Jurnal untuk sesi ini sudah pernah tercatat. Tidak dikirim ganda.",
+                buttonText: "Mengerti"
+            });
             return;
         }
 
@@ -828,9 +1235,16 @@ async function submitData() {
         btnSubmit.disabled = false;
 
         showVerifyPanel(
-            `<strong>❌ Data belum tersimpan.</strong><br>${escapeHtml((data && data.message) || "Server menolak kiriman data.")}`,
-            "error"
+            `<strong><i class="fa-solid fa-circle-xmark"></i> Data belum tersimpan.</strong><br>${escapeHtml((data && data.message) || "Server menolak kiriman data.")}`,
+            "error",
+            true
         );
+        await showInfoModal({
+            type: "error",
+            title: "Data Belum Tersimpan",
+            message: (data && data.message) || "Server menolak kiriman data. Silakan periksa isian lalu kirim ulang.",
+            buttonText: "Periksa"
+        });
     } catch (err) {
         if (reqToken !== activeFormToken) return;
         console.error(err);
@@ -851,11 +1265,12 @@ async function submitData() {
         btnSubmit.disabled = true;
 
         showVerifyPanel(
-            `<strong>⚠️ Koneksi terputus sebelum konfirmasi server diterima.</strong><br>` +
-            `Data Anda <strong>mungkin sudah tersimpan</strong> di spreadsheet. Sistem sedang mengecek status otomatis...<br>` +
-            `<button type="button" id="btnVerifyServer" style="margin-top:8px; padding:8px 12px; border:none; border-radius:8px; background:#0f172a; color:#fff; font-weight:600; cursor:pointer;">` +
-            `<i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server</button>`,
-            "warn"
+            `<strong><i class="fa-solid fa-triangle-exclamation"></i> Koneksi terputus sebelum konfirmasi server diterima.</strong><br>` +
+            `Data Anda <strong>mungkin sudah tersimpan</strong> di spreadsheet. Sistem sedang mengecek status otomatis...` +
+            `<div><button type="button" id="btnVerifyServer" class="t2q-verify-btn">` +
+            `<i class="fa-solid fa-magnifying-glass"></i> Cek Status di Server</button></div>`,
+            "warn",
+            true
         );
         document.getElementById("btnVerifyServer")?.addEventListener("click", () => {
             cancelAutoVerify();
